@@ -60,7 +60,7 @@ test_that("detect_anomalies rejects invalid input", {
   )
 })
 
-for (bm in c("breakpoints", "cpt.reg")) {
+for (bm in c("breakpoints", "cpt.reg", "robust_fastcpd")) {
   test_that(
     paste0(
       "detect_anomalies returns expected structure for a named list (",
@@ -289,7 +289,7 @@ test_that("detect_anomalies_single_ts emits messages when verbose", {
 
 # Intercept-only models ------------------------------------------------------
 
-for (bm in c("breakpoints", "cpt.reg")) {
+for (bm in c("breakpoints", "cpt.reg", "robust_fastcpd")) {
   test_that(
     paste0("detect_anomalies handles an intercept-only model (", bm, ")"),
     {
@@ -331,7 +331,7 @@ for (bm in c("breakpoints", "cpt.reg")) {
 
 # Non-atomic columns ---------------------------------------------------------
 
-for (bm in c("breakpoints", "cpt.reg")) {
+for (bm in c("breakpoints", "cpt.reg", "robust_fastcpd")) {
   test_that(
     paste0("detect_anomalies handles aggregate_key() tsibbles (", bm, ")"),
     {
@@ -474,4 +474,55 @@ test_that("detect_anomalies reports zeroed residuals with the series id", {
     "Series s1: the first 2 residuals were set to zero"
   )
   expect_false(any(grepl("residuals were set to zero", warnings)))
+})
+
+# Robust break detection -----------------------------------------------------
+
+test_that("detect_anomalies needs one pass with a robust break method", {
+  d <- make_monthly_ts(spike_at = c(20, 60), shift_at = 40)
+
+  real_detect_outliers <- detect_outliers
+  n_calls <- 0
+  testthat::local_mocked_bindings(
+    detect_outliers = function(...) {
+      n_calls <<- n_calls + 1
+      real_detect_outliers(...)
+    },
+    .package = "bulktrends"
+  )
+
+  messages <- testthat::capture_messages(
+    res <- detect_anomalies_single_ts(
+      ts_data = d,
+      id = "s1",
+      response_col = "NET_MASS",
+      date_col = "DATE_START",
+      scale_ts = FALSE,
+      model_selection_metric = AIC,
+      verbose = TRUE,
+      tso_params = list(),
+      p = function(...) NULL,
+      break_method = "robust_fastcpd"
+    )
+  )
+
+  expect_equal(n_calls, 1)
+  expect_false(any(grepl("adjusted response|segment-level", messages)))
+
+  selected <- select_best_model(
+    d,
+    response_col = "NET_MASS",
+    break_method = "robust_fastcpd"
+  )
+  breaks <- res$outliers[anomaly_type == "Break"]
+  expect_equal(breaks$ind, selected$break_entry$ind)
+  expect_equal(breaks$ind, 39)
+  expect_equal(res$list_of_ts$segments, selected$data$segments)
+
+  expect_setequal(res$outliers[anomaly_type == "Outlier"]$ind, c(20, 60))
+  expect_false("Segment_Outlier" %in% res$outliers$anomaly_type)
+
+  # The formula can be fitted to the returned data
+  expect_true("segments" %in% all.vars(res$formula))
+  expect_no_error(stats::lm(res$formula, data = res$list_of_ts))
 })

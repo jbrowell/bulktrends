@@ -18,9 +18,9 @@
 #'   is `NULL`; otherwise it is taken from the first formula.
 #' @param metric A function used to compare fitted models, e.g. [AIC] or
 #'   [BIC]. Default `AIC`.
-#' @param break_method Name of the structural break detection method, either
-#'   `"breakpoints"` or `"cpt.reg"`, or `NULL` (the default) for no break
-#'   detection. See [detect_breaks()].
+#' @param break_method Name of the structural break detection method:
+#'   `"breakpoints"`, `"cpt.reg"` or `"robust_fastcpd"`, or `NULL` (the
+#'   default) for no break detection. See [detect_breaks()].
 #' @param break_params A named list of additional arguments passed to the
 #'   selected break detection function. Default `list()`.
 #' @param freq Frequency of the series: `"day"`, `"week"` or `"month"`. If
@@ -40,6 +40,11 @@
 #' breaks are found, the candidate is refitted with every term interacted
 #' with the `segments` factor (`formula * segments`), or with one mean per
 #' segment (`~ segments`) for an intercept-only candidate.
+#'
+#' With `break_method = "robust_fastcpd"`, outliers are identified from a robust
+#' fit and left out when the models are compared, because [lm()] and `metric`
+#' are sensitive to them. All models are compared on the same observations,
+#' and the returned `data` still contains every row.
 #'
 #' A warning is given for each candidate that cannot be fitted, and for each
 #' candidate where break detection fails.
@@ -122,12 +127,51 @@ select_best_model <- function(
 
   output <- list(data = data, formula = NULL, baseline_formula = NULL)
 
+  # All rows are used to fit the models, unless a robust break method is used
+  fit_data <- data
+  breaks_list <- list()
+
+  # Detect breaks once for each candidate, before any model is fitted. The
+  # results are used both to find outliers and to fit the models with breaks.
+  if (!is.null(break_method)) {
+    breaks_list <- lapply(formulas, function(f) {
+      tryCatch(
+        detect_breaks(
+          data = data,
+          formula = f,
+          date_col = date_col,
+          break_method = break_method,
+          break_params = break_params
+        ),
+        error = function(e) {
+          warning(
+            "Breaks detection failed: ",
+            deparse(f),
+            "\n",
+            conditionMessage(e),
+            call. = FALSE
+          )
+          NULL
+        }
+      )
+    })
+
+    # lm() is sensitive to outliers, so if they were kept, `metric` could
+    # reject a correct break from a robust method
+    fit_rows <- if (break_method == "robust_fastcpd") {
+      .robust_inliers(data, response_col, formulas, breaks_list)
+    } else {
+      seq_len(nrow(data))
+    }
+    fit_data <- data[fit_rows]
+  }
+
   current_metric <- Inf
 
   # base models
   for (i in seq_along(formulas)) {
     model_fit <- try(
-      lm(formula = formulas[[i]], data = data),
+      lm(formula = formulas[[i]], data = fit_data),
       silent = TRUE
     )
 
@@ -148,54 +192,32 @@ select_best_model <- function(
     }
   }
 
-  # detect_breaks loop
-  if (!is.null(break_method)) {
-    for (i in seq_along(formulas)) {
-      breaks <- try(
-        detect_breaks(
-          data = data,
-          formula = formulas[[i]],
-          date_col = date_col,
-          break_method = break_method,
-          break_params = break_params
-        ),
-        silent = TRUE
+  # models with breaks, for candidates where any were found
+  for (i in which(lengths(breaks_list) > 0)) {
+    segments <- breaks_list[[i]]$segments
+    fmla <- .add_segments(formulas[[i]])
+
+    model_fit <- try(
+      lm(formula = fmla, data = cbind(fit_data, segments[fit_rows])),
+      silent = TRUE
+    )
+
+    if ("try-error" %in% class(model_fit)) {
+      warning("Model failed: ", deparse(fmla), "\n")
+      next
+    }
+
+    new_metric <- metric(model_fit)
+
+    if (new_metric < current_metric) {
+      current_metric <- new_metric
+      output <- list(
+        data = cbind(data, segments),
+        formula = fmla,
+        baseline_formula = output$baseline_formula,
+        break_detection_formula = formulas[[i]],
+        break_entry = breaks_list[[i]]$break_entry
       )
-
-      if ("try-error" %in% class(breaks)) {
-        warning("Breaks detection failed: ", deparse(formulas[[i]]), "\n")
-        next
-      }
-
-      if (is.null(breaks)) {
-        next
-      }
-
-      segments <- breaks$segments
-      fmla <- .add_segments(formulas[[i]])
-
-      model_fit <- try(
-        lm(formula = fmla, data = cbind(data, segments)),
-        silent = TRUE
-      )
-
-      if ("try-error" %in% class(model_fit)) {
-        warning("Model failed: ", deparse(fmla), "\n")
-        next
-      }
-
-      new_metric <- metric(model_fit)
-
-      if (new_metric < current_metric) {
-        current_metric <- new_metric
-        output <- list(
-          data = cbind(data, segments),
-          formula = fmla,
-          baseline_formula = output$baseline_formula,
-          break_detection_formula = formulas[[i]],
-          break_entry = breaks$break_entry
-        )
-      }
     }
   }
 
@@ -204,4 +226,72 @@ select_best_model <- function(
   }
 
   return(output)
+}
+
+# Rows that are not outliers, for comparing candidate models on equal terms.
+# Outliers are observations given zero weight by a robust fit of a reference
+# model: the candidate, with or without breaks, with the lowest robust
+# equivalent of the BIC. All rows are returned if this cannot be computed.
+.robust_inliers <- function(data, response_col, formulas, breaks_list) {
+  all_rows <- seq_len(nrow(data))
+  y <- as.numeric(data[[response_col]])
+
+  if (anyNA(y) || stats::sd(y) == 0) {
+    return(all_rows)
+  }
+
+  xregs <- lapply(formulas, function(f) {
+    x <- try(stats::model.matrix(f, data = data), silent = TRUE)
+    if (inherits(x, "try-error") || nrow(x) != length(y) || ncol(x) == 0) {
+      return(NULL)
+    }
+    .drop_collinear_cols(x)
+  })
+  usable <- which(!vapply(xregs, is.null, logical(1)))
+
+  if (length(usable) == 0) {
+    return(all_rows)
+  }
+
+  # One scale for all models, so that their costs are comparable
+  tuning <- 4.685
+  sigma <- min(vapply(
+    xregs[usable],
+    function(x) .local_noise_scale(x, y),
+    numeric(1)
+  ))
+
+  # Robust fit with separate coefficients in each group of rows
+  fit_groups <- function(x, groups) {
+    resid <- numeric(length(y))
+    for (rows in split(all_rows, groups)) {
+      resid[rows] <- .fit_tukey(
+        x[rows, , drop = FALSE],
+        y[rows],
+        sigma,
+        tuning
+      )$residuals
+    }
+    u <- abs(resid) / (sigma * tuning)
+    n_coef <- ncol(x) * length(unique(groups))
+    list(
+      inliers = which(u < 1),
+      criterion = tuning^2 /
+        6 *
+        sum(1 - pmax(1 - u^2, 0)^3) +
+        n_coef * log(length(y)) / 2
+    )
+  }
+
+  fits <- list()
+  for (i in usable) {
+    fits <- c(fits, list(fit_groups(xregs[[i]], rep(1L, length(y)))))
+    if (!is.null(breaks_list[[i]])) {
+      segments <- breaks_list[[i]]$segments$segments
+      fits <- c(fits, list(fit_groups(xregs[[i]], segments)))
+    }
+  }
+
+  best <- which.min(vapply(fits, `[[`, numeric(1), "criterion"))
+  fits[[best]]$inliers
 }

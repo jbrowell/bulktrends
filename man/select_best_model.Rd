@@ -34,9 +34,9 @@ is \code{NULL}; otherwise it is taken from the first formula.}
 \item{metric}{A function used to compare fitted models, e.g. \link{AIC} or
 \link{BIC}. Default \code{AIC}.}
 
-\item{break_method}{Name of the structural break detection method, either
-\code{"breakpoints"} or \code{"cpt.reg"}, or \code{NULL} (the default) for no break
-detection. See \code{\link[=detect_breaks]{detect_breaks()}}.}
+\item{break_method}{Name of the structural break detection method:
+\code{"breakpoints"}, \code{"cpt.reg"} or \code{"robust_fastcpd"}, or \code{NULL} (the
+default) for no break detection. See \code{\link[=detect_breaks]{detect_breaks()}}.}
 
 \item{break_params}{A named list of additional arguments passed to the
 selected break detection function. Default \code{list()}.}
@@ -78,6 +78,11 @@ With break detection, \code{\link[=detect_breaks]{detect_breaks()}} is run for e
 breaks are found, the candidate is refitted with every term interacted
 with the \code{segments} factor (\code{formula * segments}), or with one mean per
 segment (\code{~ segments}) for an intercept-only candidate.
+
+With \code{break_method = "robust_fastcpd"}, outliers are identified from a robust
+fit and left out when the models are compared, because \code{\link[=lm]{lm()}} and \code{metric}
+are sensitive to them. All models are compared on the same observations,
+and the returned \code{data} still contains every row.
 
 A warning is given for each candidate that cannot be fitted, and for each
 candidate where break detection fails.

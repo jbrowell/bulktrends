@@ -108,3 +108,71 @@ for (bm in c("breakpoints", "cpt.reg")) {
     }
   )
 }
+
+test_that("select_best_model keeps a robust break despite large outliers", {
+  d <- make_monthly_ts(shift_at = 40)
+  d[c(12, 25, 60), NET_MASS := NET_MASS + 2000]
+
+  res <- select_best_model(
+    d,
+    response_col = "NET_MASS",
+    break_method = "robust_fastcpd"
+  )
+  expect_equal(nrow(res$break_entry), 1)
+  expect_lte(abs(res$break_entry$ind - 39), 1)
+
+  # Outliers are only left out of the comparison, not of the returned data
+  expect_equal(res$data$NET_MASS, d$NET_MASS)
+  expect_length(res$data$segments, nrow(d))
+})
+
+for (bm in c("breakpoints", "cpt.reg", "robust_fastcpd")) {
+  test_that(
+    paste0("select_best_model detects breaks once per formula (", bm, ")"),
+    {
+      real_detect_breaks <- detect_breaks
+      detected <- character()
+      testthat::local_mocked_bindings(
+        detect_breaks = function(data, formula, ...) {
+          detected <<- c(detected, deparse(formula))
+          real_detect_breaks(data = data, formula = formula, ...)
+        },
+        .package = "bulktrends"
+      )
+
+      select_best_model(
+        make_monthly_ts(shift_at = 40),
+        response_col = "NET_MASS",
+        break_method = bm
+      )
+      expect_length(detected, 5)
+      expect_equal(anyDuplicated(detected), 0)
+    }
+  )
+}
+
+test_that("select_best_model ignores breaks when break_method is NULL", {
+  fail_if_called <- function(...) stop("should not be called")
+  testthat::local_mocked_bindings(
+    detect_breaks = fail_if_called,
+    .robust_inliers = fail_if_called,
+    .package = "bulktrends"
+  )
+
+  d <- make_monthly_ts(spike_at = 30, shift_at = 40)
+  n_used <- integer()
+  expect_no_warning(
+    res <- select_best_model(
+      d,
+      response_col = "NET_MASS",
+      metric = function(fit) {
+        n_used <<- c(n_used, stats::nobs(fit))
+        stats::AIC(fit)
+      }
+    )
+  )
+  # Five models without breaks, each fitted to every row
+  expect_equal(n_used, rep(nrow(d), 5))
+  expect_named(res, c("data", "formula", "baseline_formula"))
+  expect_false("segments" %in% names(res$data))
+})

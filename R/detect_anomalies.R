@@ -16,11 +16,14 @@
 #'   convertible with [as.Date()], e.g. `Date` or `tsibble::yearmonth`.
 #' @param model_selection_metric A function used for model selection, e.g.
 #'   [AIC] or [BIC]. Passed to [select_best_model()]. Default `AIC`.
-#' @param break_method Name of the structural break detection method, either
-#'   `"breakpoints"` or `"cpt.reg"`. See [detect_breaks()]. Default `"cpt.reg"`.
+#' @param break_method Name of the structural break detection method:
+#'   `"breakpoints"`, `"cpt.reg"` or `"robust_fastcpd"`. The last of these is
+#'   robust to outliers and uses a shorter procedure; see Details and
+#'   [detect_breaks()]. Default `"cpt.reg"`.
 #' @param break_params A named list of additional arguments passed to the
 #'   selected break detection function. For `"cpt.reg"`, this can include
-#'   `method` (`"PELT"` or `"AMOC"`) and `minseglen`. Default `list()`.
+#'   `method` (`"PELT"` or `"AMOC"`) and `minseglen`. For `"robust_fastcpd"`,
+#'   this can include `minseglen`, `beta` and `cost_engine`. Default `list()`.
 #' @param scale_ts If `TRUE`, the series is scaled to zero mean and unit
 #'   variance with [scale()] before global outlier detection. Only that step is
 #'   affected: `adjusted_y` is converted back to the original units, and
@@ -58,6 +61,13 @@
 #' `"cpt.reg"` uses [changepoint::cpt.reg()], which supports the PELT
 #' (default) and AMOC algorithms.
 #'
+#' Break method `"robust_fastcpd"` uses [fastcpd::fastcpd()] with a cost that
+#' is not sensitive to outliers, so the breaks found by [select_best_model()]
+#' in step 1 are final. In step 2, the regressors include these breaks, so
+#' outliers are measured relative to the segment they belong to. Steps 3 and 4
+#' are not needed and are skipped, so no event has
+#' `anomaly_type = "Segment_Outlier"`.
+#'
 #' A series is left out of the results when more than 40% of its values are
 #' zero, when model selection fails, or when global outlier detection fails.
 #' With `verbose = TRUE`, a message gives the reason. Whatever the value of
@@ -85,7 +95,8 @@
 #'   contains the original columns plus the generated date features (see
 #'   [add_date_features()]), global outlier effect columns (`AO1`, `TC1`,
 #'   ...), segment-level effect columns (`SEG<k>_AO1`, ...), `adjusted_y` (the
-#'   outlier-adjusted series used for break detection) and `segments` (a
+#'   outlier-adjusted series, used for break detection unless `break_method` is
+#'   `"robust_fastcpd"`) and `segments` (a
 #'   factor giving the segment of each observation).
 #' * `formulas`: a named list with the final model formula for each series.
 #'
@@ -178,8 +189,8 @@ detect_anomalies <- function(
 #' @param tso_params A named list of additional arguments passed to
 #'   [tsoutliers::tso()]. See [detect_anomalies()].
 #' @param p A `progressr` progressor function.
-#' @param break_method Name of the structural break detection method, either
-#'   `"breakpoints"` or `"cpt.reg"`. Required.
+#' @param break_method Name of the structural break detection method:
+#'   `"breakpoints"`, `"cpt.reg"` or `"robust_fastcpd"`. Required.
 #' @param break_params A named list of additional arguments passed to the
 #'   selected break detection function. Default `list()`.
 #'
@@ -310,8 +321,19 @@ detect_anomalies_single_ts <- function(
   baseline_formula <- selected_model$baseline_formula
   ts_data <- data.table::copy(selected_model$data)
 
-  # Remove provisional segments so they don't bias TSO xreg
-  if ("segments" %in% names(ts_data)) {
+  # Breaks from a robust method are not affected by outliers, so they are
+  # final: include them in the TSO xreg. Otherwise they are provisional and
+  # are left out so they don't bias it.
+  robust_breaks <- break_method == "robust_fastcpd"
+  tso_formula <- if (robust_breaks) {
+    selected_model$formula
+  } else {
+    baseline_formula
+  }
+  xreg_all <- stats::model.matrix(tso_formula, data = ts_data)
+
+  selected_segments <- ts_data[["segments"]]
+  if (!is.null(selected_segments)) {
     ts_data[, segments := NULL]
   }
 
@@ -323,7 +345,6 @@ detect_anomalies_single_ts <- function(
     message("Running global outlier detection for ", id)
   }
 
-  xreg_all <- stats::model.matrix(baseline_formula, data = ts_data)
   if (ncol(xreg_all) == 0) {
     xreg_all <- NULL
   }
@@ -385,15 +406,9 @@ detect_anomalies_single_ts <- function(
   ts_data[, adjusted_y := adjusted_response]
 
   # ------------------------------------------------------------
-  # 5. Run break detection on the adjusted response
+  # 5. Run break detection on the adjusted response, or use the
+  #    breaks already found by a robust method
   # ------------------------------------------------------------
-
-  if (verbose) {
-    message("Running break detection on the adjusted response for ", id)
-  }
-
-  ts_data_adj <- data.table::copy(ts_data)
-  ts_data_adj[, (response_col) := adjusted_response]
 
   break_detect_formula <- if (
     !is.null(selected_model$break_detection_formula)
@@ -403,16 +418,32 @@ detect_anomalies_single_ts <- function(
     baseline_formula
   }
 
-  final_breaks <- tryCatch(
-    detect_breaks(
-      data = ts_data_adj,
-      formula = break_detect_formula,
-      date_col = date_col,
-      break_method = break_method,
-      break_params = break_params
-    ),
-    error = function(e) e
-  )
+  if (robust_breaks) {
+    final_breaks <- if (!is.null(selected_model$break_entry)) {
+      list(
+        break_entry = selected_model$break_entry,
+        segments = data.table::data.table(segments = selected_segments)
+      )
+    }
+  } else {
+    if (verbose) {
+      message("Running break detection on the adjusted response for ", id)
+    }
+
+    ts_data_adj <- data.table::copy(ts_data)
+    ts_data_adj[, (response_col) := adjusted_response]
+
+    final_breaks <- tryCatch(
+      detect_breaks(
+        data = ts_data_adj,
+        formula = break_detect_formula,
+        date_col = date_col,
+        break_method = break_method,
+        break_params = break_params
+      ),
+      error = function(e) e
+    )
+  }
 
   if (inherits(final_breaks, "error")) {
     message(
@@ -452,17 +483,24 @@ detect_anomalies_single_ts <- function(
   }
 
   # ------------------------------------------------------------
-  # 7. Segment-level outlier detection
+  # 7. Segment-level outlier detection. Not needed with a robust
+  #    method, as step 3 already allowed for the breaks
   # ------------------------------------------------------------
 
-  if (verbose) {
+  if (verbose && !robust_breaks) {
     message("Running segment-level outlier detection for ", id)
   }
 
   segment_entries <- list()
   segment_effect_vars <- character()
 
-  for (seg_id in levels(ts_data$segments)) {
+  segments_to_check <- if (robust_breaks) {
+    character()
+  } else {
+    levels(ts_data$segments)
+  }
+
+  for (seg_id in segments_to_check) {
     seg_idx <- which(ts_data$segments == seg_id)
 
     if (length(seg_idx) < 8) {

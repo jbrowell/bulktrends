@@ -77,7 +77,15 @@ This package can be installed by running
 ```r
 devtools::install_github("jbrowell/bulktrends")
 ```
-and is accompanied by a user guide that demonstrates how each function of the package can be used. The user guide is available online at [jbrowell.github.io/bulktrends/](https://jbrowell.github.io/bulktrends/), or to open the user guide from your local installation (e.g. if you are not connected to the internet), run the command
+This needs a compiler, because the package contains C++ code: [Rtools](https://cran.r-project.org/bin/windows/Rtools/) on Windows, or the Xcode command line tools (`xcode-select --install`) on macOS. If you do not have one, the package can be installed without the compiled code by running
+```r
+Sys.setenv(R_REMOTES_STANDALONE = "true") # do not stop if there is no compiler
+remotes::install_github("jbrowell/bulktrends", INSTALL_opts = "--no-libs")
+```
+A warning that installation will likely fail can be ignored. All functions still work, but break detection with `break_method = "robust_fastcpd"` uses a slower implementation in R.
+
+The package
+is accompanied by a user guide that demonstrates how each function of the package can be used. The user guide is available online at [jbrowell.github.io/bulktrends/](https://jbrowell.github.io/bulktrends/), or to open the user guide from your local installation (e.g. if you are not connected to the internet), run the command
 ```r
 bulktrends::open_userguide()
 ```

@@ -20,12 +20,17 @@ regressors used in \code{formula}, and the date column.}
 coefficients may change at a break, e.g. \code{NET_MASS ~ 1} for changes in
 mean, or \code{NET_MASS ~ linear_trend} for changes in level and trend.}
 
-\item{break_method}{Name of the break detection method, either
-\code{"breakpoints"} or \code{"cpt.reg"}. Required.}
+\item{break_method}{Name of the break detection method: \code{"breakpoints"},
+\code{"cpt.reg"} or \code{"robust_fastcpd"}. Required.}
 
 \item{break_params}{A named list of additional arguments passed to the
 selected break detection function. For \code{"cpt.reg"}, this can include
-\code{method} (\code{"PELT"} or \code{"AMOC"}) and \code{minseglen}. Default \code{list()}.}
+\code{method} (\code{"PELT"} or \code{"AMOC"}) and \code{minseglen}. For \code{"robust_fastcpd"},
+this can include \code{minseglen}, \code{beta}, the penalty for each break (a
+number), and \code{cost_engine}, the implementation of the cost function:
+\code{"cpp"} or \code{"R"}, which gives the same result but is much slower. The
+default is \code{"cpp"}, or \code{"R"} if the package was installed without compiled
+code. Default \code{list()}.}
 
 \item{date_col}{Name of the column containing timestamps. Default
 \code{"DATE_START"}.}
@@ -39,14 +44,14 @@ selected break detection function. For \code{"cpt.reg"}, this can include
 \code{time} give the last observation of the segment before the break.
 \item \code{segments}: a \code{data.table} with a single factor column, \code{segments},
 giving the segment of each observation. The levels are \code{"segment1"},
-\code{"segment2"}, ... for \code{"breakpoints"} and \code{"1"}, \code{"2"}, ... for
-\code{"cpt.reg"}.
+\code{"segment2"}, ... for \code{"breakpoints"} and \code{"1"}, \code{"2"}, ... for the
+other methods.
 }
 }
 \description{
 Identifies structural breaks in the regression relationship given by
-\code{formula}, using either the Bai-Perron method or changepoint regression
-(PELT or AMOC).
+\code{formula}, using the Bai-Perron method, changepoint regression (PELT or
+AMOC), or changepoint regression with a cost that is robust to outliers.
 }
 \details{
 A formula with no terms at all (e.g. \code{y ~ -1}) has no coefficients that
@@ -61,4 +66,18 @@ and a single intercept is included, even if \code{formula} excludes one. The
 default \code{minseglen} is \code{max(12, 3 * k)}, where \code{k} is the number of
 regressors other than the intercept. A break at the last observation is
 ignored.
+
+Method \code{"robust_fastcpd"} uses \code{\link[fastcpd:fastcpd]{fastcpd::fastcpd()}} with Tukey's biweight
+(bisquare) cost in place of least squares. The contribution of each
+observation to the cost is bounded, so isolated outliers are not mistaken
+for breaks and the series does not need to be adjusted for outliers first.
+Residuals are scaled by a single robust estimate of the noise level, taken
+from local fits in short blocks. The default \code{beta} is
+\code{(p + 2) * log(n) / 2}, where \code{p} is the number of regressors including
+any intercept and \code{n} is the length of the series. The default \code{minseglen}
+is the same as for \code{"cpt.reg"}; it is applied after the search, by removing
+the breaks that contribute least until every segment is long enough. The
+data must not contain missing values. The cost is evaluated for up to
+\code{n^2 / 2} segments, so this method is slower than \code{"cpt.reg"}, especially for
+long series, such as several years of daily data.
 }

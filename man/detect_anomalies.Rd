@@ -32,12 +32,15 @@ convertible with \code{\link[=as.Date]{as.Date()}}, e.g. \code{Date} or \code{ts
 \item{model_selection_metric}{A function used for model selection, e.g.
 \link{AIC} or \link{BIC}. Passed to \code{\link[=select_best_model]{select_best_model()}}. Default \code{AIC}.}
 
-\item{break_method}{Name of the structural break detection method, either
-\code{"breakpoints"} or \code{"cpt.reg"}. See \code{\link[=detect_breaks]{detect_breaks()}}. Default \code{"cpt.reg"}.}
+\item{break_method}{Name of the structural break detection method:
+\code{"breakpoints"}, \code{"cpt.reg"} or \code{"robust_fastcpd"}. The last of these is
+robust to outliers and uses a shorter procedure; see Details and
+\code{\link[=detect_breaks]{detect_breaks()}}. Default \code{"cpt.reg"}.}
 
 \item{break_params}{A named list of additional arguments passed to the
 selected break detection function. For \code{"cpt.reg"}, this can include
-\code{method} (\code{"PELT"} or \code{"AMOC"}) and \code{minseglen}. Default \code{list()}.}
+\code{method} (\code{"PELT"} or \code{"AMOC"}) and \code{minseglen}. For \code{"robust_fastcpd"},
+this can include \code{minseglen}, \code{beta} and \code{cost_engine}. Default \code{list()}.}
 
 \item{scale_ts}{If \code{TRUE}, the series is scaled to zero mean and unit
 variance with \code{\link[=scale]{scale()}} before global outlier detection. Only that step is
@@ -71,7 +74,8 @@ skipped: a tsibble for tsibble input, otherwise a \code{data.table}. Each
 contains the original columns plus the generated date features (see
 \code{\link[=add_date_features]{add_date_features()}}), global outlier effect columns (\code{AO1}, \code{TC1},
 ...), segment-level effect columns (\verb{SEG<k>_AO1}, ...), \code{adjusted_y} (the
-outlier-adjusted series used for break detection) and \code{segments} (a
+outlier-adjusted series, used for break detection unless \code{break_method} is
+\code{"robust_fastcpd"}) and \code{segments} (a
 factor giving the segment of each observation).
 \item \code{formulas}: a named list with the final model formula for each series.
 }
@@ -106,6 +110,13 @@ breaks were found, plus the remaining outlier effect columns.
 Break method \code{"breakpoints"} uses \code{\link[strucchangeRcpp:breakpoints]{strucchangeRcpp::breakpoints()}}, and
 \code{"cpt.reg"} uses \code{\link[changepoint:cpt.reg]{changepoint::cpt.reg()}}, which supports the PELT
 (default) and AMOC algorithms.
+
+Break method \code{"robust_fastcpd"} uses \code{\link[fastcpd:fastcpd]{fastcpd::fastcpd()}} with a cost that
+is not sensitive to outliers, so the breaks found by \code{\link[=select_best_model]{select_best_model()}}
+in step 1 are final. In step 2, the regressors include these breaks, so
+outliers are measured relative to the segment they belong to. Steps 3 and 4
+are not needed and are skipped, so no event has
+\code{anomaly_type = "Segment_Outlier"}.
 
 A series is left out of the results when more than 40\% of its values are
 zero, when model selection fails, or when global outlier detection fails.

@@ -25,6 +25,8 @@ Example usage of the `bulktrends` package (version `r packageVersion("bulktrends
 devtools::install_github("jbrowell/bulktrends")
 ```
 
+This needs a compiler, such as Rtools on Windows. See the [README](https://github.com/jbrowell/bulktrends#installation-and-user-guide) for how to install the package without one.
+
 Once installed, load the package and set the path to where we are storing data.
 ```{r set-up}
 #| eval: false
@@ -215,7 +217,7 @@ The data can be supplied either as a named list of time series, such as the outp
 
 The main options are:
 
-- `break_method`: the structural break detection method, either `"cpt.reg"` (the default, using PELT from the `changepoint` package) or `"breakpoints"` (using the Bai-Perron method from `strucchangeRcpp`).
+- `break_method`: the structural break detection method: `"cpt.reg"` (the default, using PELT from the `changepoint` package), `"breakpoints"` (using the Bai-Perron method from `strucchangeRcpp`), or `"robust_fastcpd"` (using `fastcpd` with a cost that is robust to outliers). The robust method finds breaks and outliers in a single pass, but is slow for long series.
 - `tso_params`: settings for outlier detection, e.g. `cval` sets the critical value, so that lower values find more outliers. The default is `cval = 5`.
 - `scale_ts`: if `TRUE`, each series is scaled before outlier detection, which can help when series differ greatly in size.
 - `verbose`: if `TRUE`, progress messages are displayed, along with the reason for any series that is skipped. Series that are mostly zeros, or for which no model can be fitted, are skipped.

@@ -45,8 +45,8 @@ displayed.}
 
 \item{p}{A \code{progressr} progressor function.}
 
-\item{break_method}{Name of the structural break detection method, either
-\code{"breakpoints"} or \code{"cpt.reg"}. Required.}
+\item{break_method}{Name of the structural break detection method:
+\code{"breakpoints"}, \code{"cpt.reg"} or \code{"robust_fastcpd"}. Required.}
 
 \item{break_params}{A named list of additional arguments passed to the
 selected break detection function. Default \code{list()}.}
